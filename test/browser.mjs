@@ -693,6 +693,68 @@ scenario("a library we cannot read yet: browse the nationwide shelf and check ti
   ok(page.errors.length === 0, `no page errors ${page.errors.slice(0, 1)}`);
 });
 
+scenario("Prism (#40): paste, save and switch councils on one host, then share a branch", async b => {
+  const root = "https://prism.librarymanagementcloud.co.uk/", W = world(), sent = [];
+  const { page } = await newPage(b, W, { seedState: { watch: { source: "IMDb", items: [{ t: "Chéri & Co" }] } } });
+  page.on("request", r => sent.push(r.url() + (r.postData() || "")));
+  for (const [scope, name] of [["northtyneside", "North Tyneside"], ["southtyneside", "South Tyneside"], ["lancashire", "Lancashire"]]) {
+    await page.goto("https://" + HOST + "/", { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#pickInput", { visible: true });
+    const link = root + scope + "/items/123?query=private&token=secret" + (scope === "lancashire" ? "&facet[1]=displayaslocation%3A%22Preston%22" : "");
+    await page.$eval("#pickInput", (e, url) => { e.value = url; e.dispatchEvent(new ClipboardEvent("paste")); }, link);
+    await page.waitForSelector("#guestIntro[open]");
+    const intro = await page.$eval("#guestIntro", e => e.textContent);
+    ok(intro.includes(name) && /branch/.test(intro) && !/copying/i.test(intro), name + " explains how to check a branch");
+    await waitCards(page, 12);
+    ok(!(await page.$("#grid .avail")) && /popular movies/.test(await status(page)), "no local availability claimed");
+    await page.click("#grid .card .cover");
+    const [href, label, rel] = await page.$eval("#detailBody a.btn", a => [a.href, a.textContent, a.rel]);
+    ok(label.includes("Check at") && label.includes(name) && href.startsWith(root + scope + "/items?query=") &&
+      new URL(href).searchParams.get("query") && rel.includes("noopener") && rel.includes("noreferrer"), "opens a title at " + name);
+    await page.click("#detail [data-close]");
+    await page.waitForFunction(() => history.state?.nl === "shelf");
+  }
+  const shared = page.url();
+  await page.goto("https://" + HOST + "/?lib=shelf&catalog=" + encodeURIComponent(root + "lancashire/"), { waitUntil: "domcontentloaded" });
+  await waitCards(page);
+  ok(W.requests.length === 3 && W.requests.every(r => r.host === new URL(root).hostname && r.vendor === "prism"), "one request per council, including the branch");
+  await page.click("#libBtn");
+  const names = await page.$$eval("[data-lib-i]", els => els.map(e => e.textContent));
+  ok(names.length === 4 && names.includes("Preston (Lancashire Libraries)") && names.includes("Lancashire Libraries"), "three councils and a separate branch card");
+  await page.click('[data-lib-i="0"]');
+  await page.waitForFunction(() => document.querySelector("#libBtn").textContent.includes("North Tyneside"));
+  await page.click('[data-tab="watch"]');
+  await page.waitForSelector("#wlMissing a");
+  ok(await page.$eval("#wlMissing a", a => a.href) === root + "northtyneside/items?query=Ch%C3%A9ri%20%26%20Co", "watchlist follows the selected council");
+  const north = await page.evaluate(() => JSON.parse(localStorage.nl).libs[0]);
+  W.me = { uid: "reader", data: { lib: north.lib, libName: north.name, guest: north.guest, libs: [north] } };
+  const { page: other } = await newPage(b, W);
+  await other.goto(shared, { waitUntil: "domcontentloaded" }); await waitCards(other);
+  await other.waitForFunction(() => document.querySelector("#acctBtn").textContent === "Account");
+  await other.type("#q", "Dune"); await other.waitForSelector("#status a");
+  const search = new URL(await other.$eval("#status a", a => a.href));
+  ok(search.pathname === "/lancashire/items" && search.searchParams.get("query") === "Dune" &&
+    search.searchParams.get("facet[0]") === 'displayaslocation:"Preston"', "shared branch wins over the account's previous council");
+  const saved = await page.evaluate(() => JSON.stringify(localStorage));
+  ok(!/private|secret/.test([shared, saved, ...sent].join(" ")), "no previous search or token in requests, shared link or storage");
+  ok(!W.wants.length && !W.snapReqs.length && !sent.some(s => s.startsWith(root)), "no copy requests or automatic Prism traffic");
+  ok(!page.errors.length && !other.errors.length, "no page errors");
+});
+
+scenario("Prism (#40): reuse a card saved before Nomad knew the council", async b => {
+  const root = "https://prism.librarymanagementcloud.co.uk/lancashire/";
+  const guest = { catalog: { host: new URL(root).hostname, system: "", url: root + "items/123?token=secret", find: "" } };
+  const seedState = { lib: "shelf", libName: "My card", guest, libs: [{ lib: "shelf", name: "My card", guest }] };
+  const { page } = await newPage(b, world(), { seedState });
+  await page.goto("https://" + HOST + "/", { waitUntil: "domcontentloaded" });
+  await openSaved(page); await waitCards(page);
+  ok(new URL(page.url()).searchParams.get("catalog") === root && !await page.evaluate(() => localStorage.nl.includes("secret")), "old bookmark is cleaned before sharing");
+  await page.goto("https://" + HOST + "/?lib=shelf&catalog=" + encodeURIComponent(root), { waitUntil: "domcontentloaded" });
+  await waitCards(page);
+  const saved = await page.evaluate(() => JSON.parse(localStorage.nl));
+  ok(saved.libs.length === 1 && saved.libName === "My card" && saved.guest.catalog.system === "prism", "reopening the council keeps the custom name and a single card");
+});
+
 for (const [host, path, item] of [
   ["beds-arena.culturalservices.net", "/web/arena/search", "BX00118847"],
   ["hagen.arena.axiell.de", "/suche", "12345678-abcd-4abc-8def-123456789abc"],

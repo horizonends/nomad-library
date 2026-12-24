@@ -4,8 +4,35 @@
 
 import { UNDER } from "./under.js";
 
+const PRISM = "prism.librarymanagementcloud.co.uk";
+const prismNames = new Map([
+  ["northtyneside", "North Tyneside Libraries"],
+  ["southtyneside", "South Tyneside Libraries"],
+  ["lancashire", "Lancashire Libraries"],
+]);
+
+// Prism councils share a host. A bookmark for a record, account or search only needs the
+// council and, if chosen, the library location. Never carry over a search or sign-in link.
+function prismCatalog(u) {
+  const council = u.pathname.split("/")[1].toLowerCase();
+  if (u.username || u.password || u.port || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(council) ||
+      /^(items|account|login|logout|join|saml|assets|search|help)$/.test(council)) return null;
+  const key = PRISM + "/" + council, root = "https://" + key + "/";
+  const name = prismNames.get(council) || council.replace(/-/g, " ").replace(/\b[a-z]/g, c => c.toUpperCase());
+  let location = "";
+  for (const [param, value] of u.searchParams) {
+    if (!/^facet\[\d*\]$/.test(param)) continue;
+    const m = value.match(/^displayaslocation:"([\p{L}\p{M}\d .&'’(),-]{1,80})"$/u);
+    if (m && m[1].trim()) { location = m[1].trim(); break; }
+  }
+  const facet = location && "facet%5B0%5D=" + encodeURIComponent('displayaslocation:"' + location + '"');
+  return { host: PRISM, system: "prism", key, name: location ? location + " (" + name + ")" : name,
+    url: facet ? root + "items?" + facet : root, find: root + "items?query={q}" + (facet ? "&" + facet : "") };
+}
+
 const SYSTEMS = [
   // [code, test on the whole address]
+  ["prism", /^https?:\/\/(?:prism\.librarymanagementcloud\.co\.uk|capitadiscovery\.co\.uk)\//i],
   ["bibliocommons", /\.bibliocommons\.com/i],
   ["bklyn", /^https?:\/\/(discover|www)\.bklynlibrary\.org|^https?:\/\/bklynlibrary\.org/i],   // Brooklyn Public Library's own catalog
   ["axiell", /^https?:\/\/(?:beds-arena\.culturalservices\.net|hagen\.arena\.axiell\.de|(?:www\.)?stadtbibliothek\.freiburg\.de)(?:\/|$)|\/web\/arena(?:[/?#;]|$)|_WAR_arenaportlet\b/i],
@@ -54,6 +81,7 @@ export function readCatalogLink(input, knownSystem = "") {
   if (!/^https?:\/\//i.test(s)) s = "https://" + s;
   let u;
   try { u = new URL(s); } catch { return null; }
+  if (u.hostname === PRISM || u.hostname === "capitadiscovery.co.uk") return prismCatalog(u);
   const under = UNDER[u.hostname.toLowerCase().replace(/^www\./, "")];
   if (under && under !== s) return readCatalogLink(under);   // a walled catalog: use the library's open one underneath
   if (!/\.[a-z]{2,}$/i.test(u.hostname)) return null;

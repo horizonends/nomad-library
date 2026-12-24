@@ -161,7 +161,9 @@ const noAvail = () => isGuest() || (!isMine() && SNAP?.lib === S.lib && !!SNAP?.
 const noShelf = d => !!d.na || (d.rows.length > 50 && !d.rows.some(x => x[6]));
 // in All my libraries: nobody is known to have it in, and at least one of them can't say
 const unknownShelf = r => !r.avail && (r.eds || [r]).some(e => e.na);
-const libKey = e => e.lib === GUEST ? "shelf:" + (e.guest?.catalog?.host || e.guest?.host || e.name || "") : e.lib;
+// Prism cards can name different councils and branches on the same host.
+const guestKey = cat => cat?.system === "prism" ? cat.url : cat?.host;
+const libKey = e => e.lib === GUEST ? "shelf:" + (guestKey(e.guest?.catalog) || e.guest?.host || e.name || "") : e.lib;
 const readableLibs = () => S.libs.filter(e => e.lib !== GUEST);
 const guestLibs = () => S.libs.filter(e => e.lib === GUEST && e.guest?.catalog?.url);
 const shortName = n => /^your library$/i.test(n || "") ? n : String(n || "").replace(/^the\s+/i, "").replace(/\s+(public|county|free|city|regional|district|area)?\s*(public\s+)?library.*$/i, "").trim() || n;
@@ -185,6 +187,22 @@ function rememberLib() {
   } else S.libs.push(e);
   if (S.libs.length > 12) S.libs = S.libs.slice(-12);
 }
+// Before Prism was recognized, "Browse movies anyway" saved the whole pasted link.
+// Clean it before comparing or sharing cards, including cards restored from an account.
+function restorePrism(data) {
+  let changed = false;
+  for (const e of [data, ...(Array.isArray(data.libs) ? data.libs : [])]) {
+    const old = e.guest?.catalog;
+    if (!old?.url || old.system) continue;
+    const cat = readCatalogLink(old.url);
+    if (cat?.system !== "prism") continue;
+    e.guest.catalog = cat;
+    if (e.lib === GUEST) e[e === data ? "libName" : "name"] ||= cat.name;
+    changed = true;
+  }
+  return changed;
+}
+if (restorePrism(S)) store.set(S);
 if (!S.libs.length && S.lib && !S.demo && S.lib !== MINE) rememberLib();
 // The visitor's catalog: { url, host, system, find }. Older saves kept only a host and a system name.
 const OLD_SYSTEMS = { "Aspen Discovery": "aspen", "Evergreen": "evergreen", "Koha": "koha", "Sierra Encore": "encore" };
@@ -1453,9 +1471,12 @@ async function refreshMe() {
 // Every other time, the account is the truth, so a favorite removed on one device stays removed.
 function mergeIn(data, signingIn = false) {
   if (!data) return;
+  restorePrism(data);
   S.faves = signingIn ? { ...(data.faves || {}), ...S.faves } : { ...(data.faves || {}) };
-  // Your account's library wins over whatever this device was last browsing.
-  if (data.lib) { S.lib = data.lib; S.libName = data.libName; S.demo = false; if (data.lib === GUEST) S.guest = data.guest || S.guest || {}; }
+  // Don't switch the destination of "Check at" under an open shelf when the account
+  // loads after a shared link, or when the visitor returns from the catalog.
+  const openGuest = !signingIn && isGuest() && !$("#shelf").hidden;
+  if (data.lib && !openGuest) { S.lib = data.lib; S.libName = data.libName; S.demo = false; if (data.lib === GUEST) S.guest = data.guest || S.guest || {}; }
   if (Array.isArray(data.libs)) {
     if (signingIn) { const have = new Set(data.libs.map(libKey)); S.libs = [...data.libs, ...S.libs.filter(e => !have.has(libKey(e)))].slice(-12); }
     else S.libs = data.libs;
@@ -1658,7 +1679,7 @@ const sentRequests = new Set();
 // Counts which catalog systems people use (no IDs), at most once per catalog per device per day.
 function requestLibrary(info) {
   const url = info.catalog?.url || "";
-  const key = (url || info.host || "").toLowerCase();
+  const key = (info.catalog?.key || url || info.host || "").toLowerCase();
   if (!key || sentRequests.has(key)) return;
   sentRequests.add(key);
   let last = 0;
@@ -1737,7 +1758,7 @@ async function upgradeGuest() {
 }
 // Said once, plainly, the first time someone opens a library we can't read.
 function guestIntro() {
-  const cat = guestCatalog(), key = "nl-intro-" + (cat?.host || "none");
+  const cat = guestCatalog(), key = "nl-intro-" + (guestKey(cat) || "none");
   try { if (localStorage.getItem(key)) return; localStorage.setItem(key, "1"); } catch {}
   const at = libLabel(), owner = S.libName ? S.libName + (/s$/i.test(S.libName) ? "'" : "'s") : "your library's";
   if (germanArena()) {
@@ -1751,13 +1772,15 @@ function guestIntro() {
     ${cat && copyIdOf(cat) && !S.guest?.noCopy ? `<h2>We're copying ${esc(owner)} shelves now</h2>
       <p>${cat.system === "axiell" ? "This can take a day or more." : "It's usually ready within the hour."} This page switches to your library's own movies by itself.</p>
       <p>Until then, here are popular movies from libraries across the country. Tap any movie, then <b>Check at ${esc(at)}</b> to search your library for it.</p>`
+    : cat?.system === "prism" ? `<h2>${esc(at)}</h2>
+      <p>These popular movies come from other libraries. Pick one and tap <b>Check at ${esc(at)}</b> to search the catalogue. You can filter by branch there.</p>`
     : cat ? `<h2>We can't read ${esc(owner)} catalog yet</h2>
       <p>It runs on a catalog system we haven't learned to read yet. Until we can, here are popular movies from libraries across the country.</p>
       <p>Tap any movie, then <b>Check at ${esc(at)}</b>, and your library's catalog opens with that movie already searched.</p>`
     : `<h2>We couldn't find your library's catalog</h2>
       <p>Here are popular movies from libraries across the country. Add your catalog link from the home page any time, and every movie gets a button that searches your library for it.</p>`}
     <button class="btn" type="button" data-close style="width:100%;margin-top:6px">Show me the movies</button>
-    ${emailFormHTML("library", { label: `Get an email when we can show ${esc(owner)} shelves`, button: "Notify me" })}</div>`;
+    ${emailFormHTML("library", { label: cat?.system === "prism" ? "Email me if you add my library's shelf" : `Get an email when we can show ${esc(owner)} shelves`, button: "Notify me" })}</div>`;
   $("#guestIntro").showModal();
   emailAsked();
 }
@@ -1843,10 +1866,12 @@ function openOther(d) {
 
 async function chooseLibrary(q, demo = false) {
   $("#pickErr").textContent = "";
+  const cat = readCatalogLink(q);
+  if (!cat && isLink(q)) { $("#pickErr").textContent = "Paste a link to your library's catalog."; return; }
+  if (cat?.system === "prism") q = cat.url;
   const looking = setTimeout(() => { $("#pickErr").textContent = "Opening…"; }, 300);
   try {
     // Keep Wicket sessions and personal searches out of the resolver URL. The portlet names Arena on custom hosts.
-    const cat = readCatalogLink(q);
     if (cat?.system === "axiell") q = cat.url + "?p_p_id=searchResult_WAR_arenaportlet";
     const info = await api("/api/library?q=" + encodeURIComponent(q));
     clearTimeout(looking); $("#pickErr").textContent = "";
