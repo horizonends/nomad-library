@@ -160,6 +160,7 @@ export async function onRequestGet(ctx) {
   }
   if (!info) {
     const c = other?.catalog;
+    if (c?.noDiscs) return json({ error: c.noDiscs }, { status: 404 });
     if (c?.system === "vega" && !/\.iiivega\.com$/i.test(c.host || "")) c.vega = await vegaHost(c.host);
     return json({ error: NOPE, unsupported: true, vendor: c?.system || "", host: c?.host || "", catalog: c || null, name: other?.name || "", unknown: !!other?.unknown },
       { status: 404, headers: { "cache-control": "public, max-age=3600" } });

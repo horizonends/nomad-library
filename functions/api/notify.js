@@ -16,6 +16,7 @@ export async function onRequestPost({ request, env }) {
   if (!EMAIL.test(email)) return json({ error: "That email doesn't look right. Check it and try again." }, { status: 400 });
   const kind = b.kind === "library" ? "library" : "updates";
   const cat = kind === "library" ? readCatalogLink(clip(b.lib?.url, 400)) : null;
+  if (cat?.noDiscs) return json({ error: cat.noDiscs }, { status: 400 });
   const { n } = await env.DB.prepare("SELECT count(*) n FROM emails").first();
   if (n >= MAX_ROWS) return json({ error: "Sign-ups are paused for a moment. Please try again later." }, { status: 503 });
   await env.DB.prepare(

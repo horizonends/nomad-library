@@ -153,6 +153,8 @@ const badgeHTML = r => (r.r && r.v >= 50 ? `<span class="badge"><b>★</b> ${sco
 // Guest mode: the visitor's library is one we cannot read yet, so they browse the nationwide shelf and check titles at their library.
 const GUEST = "shelf";
 const isGuest = () => S.lib === GUEST;
+const noDiscs = e => e.lib === GUEST && e.guest?.catalog?.noDiscs;
+const firstCard = () => S.libs.find(e => !noDiscs(e)) || S.libs[0];
 const isMine = () => S.lib === MINE;
 // no shelf status to show: guests, and copies from catalogs that don't report it (snap "na", e.g. older LS2 PAC)
 const noAvail = () => isGuest() || (!isMine() && SNAP?.lib === S.lib && !!SNAP?.na);
@@ -189,13 +191,14 @@ function rememberLib() {
 }
 // Before Prism was recognized, "Browse movies anyway" saved the whole pasted link.
 // Clean it before comparing or sharing cards, including cards restored from an account.
+// Recheck existing Prism cards too in case a library stopped lending discs.
 function restorePrism(data) {
   let changed = false;
   for (const e of [data, ...(Array.isArray(data.libs) ? data.libs : [])]) {
     const old = e.guest?.catalog;
-    if (!old?.url || old.system) continue;
+    if (!old?.url || (old.system && old.system !== "prism")) continue;
     const cat = readCatalogLink(old.url);
-    if (cat?.system !== "prism") continue;
+    if (cat?.system !== "prism" || (old.system && !cat.noDiscs)) continue;
     e.guest.catalog = cat;
     if (e.lib === GUEST) e[e === data ? "libName" : "name"] ||= cat.name;
     changed = true;
@@ -1482,7 +1485,7 @@ function mergeIn(data, signingIn = false) {
     else S.libs = data.libs;
   }
   rememberLib();
-  if (isMine() && readableLibs().length < 2) { const e = S.libs[0]; if (e) { S.lib = e.lib; S.libName = e.name; if (e.lib === GUEST) S.guest = e.guest; } }
+  if (isMine() && readableLibs().length < 2) { const e = firstCard(); if (e) { S.lib = e.lib; S.libName = e.name; if (e.lib === GUEST) S.guest = e.guest; } }
   if (data.watch || !signingIn) S.watch = data.watch || S.watch;
   if (data.fmt && !store.get().fmt) S.fmt = data.fmt;
 }
@@ -1868,6 +1871,7 @@ async function chooseLibrary(q, demo = false) {
   $("#pickErr").textContent = "";
   const cat = readCatalogLink(q);
   if (!cat && isLink(q)) { $("#pickErr").textContent = "Paste a link to your library's catalog."; return; }
+  if (cat?.noDiscs) { showHome(); $("#pickErr").textContent = cat.noDiscs; return; }
   if (cat?.system === "prism") q = cat.url;
   const looking = setTimeout(() => { $("#pickErr").textContent = "Opening…"; }, 300);
   try {
@@ -1881,7 +1885,7 @@ async function chooseLibrary(q, demo = false) {
   } catch (e) {
     clearTimeout(looking); $("#pickErr").textContent = "";
     if (e.data?.unsupported) openOther(e.data);
-    else $("#pickErr").textContent = e.message;
+    else { if ($("#pick").hidden) showHome(); $("#pickErr").textContent = e.message; }
   }
 }
 const isLink = v => /^\S+\.[a-z]{2,}(:\d{2,5})?([/?#]\S*)?$/i.test(v.replace(/^https?:\/\//i, ""));   // ports too (#23)
@@ -1923,13 +1927,24 @@ function showHome(fromPop) {
   if (!fromPop && history.state?.nl === "shelf") history.replaceState({ nl: "home" }, "", "/");
   $("#pick").hidden = false; $("#shelf").hidden = true;
   $("#libBtn").hidden = true;   // the home page has its own "Back to" button
-  if (S.lib) loadSnap();
-  $("#resume").hidden = !S.lib;
-  if (S.lib) $("#resume").textContent = `Back to ${isMine() ? "all my libraries" : S.libName || (isGuest() ? "your library" : hostName(S.lib))}`;
   $("#pickInput").value = ""; $("#pickErr").textContent = "";
+  updateResume();
   window.scrollTo(0, 0);
   paintCopyToast();
   maybeAskUpdates();
+}
+
+function updateResume() {
+  const notice = noDiscs(S);
+  $("#resume").hidden = !S.lib;
+  if (!S.lib) return;
+  if (notice) {
+    $("#resume").textContent = "Manage saved libraries";
+    if (!$("#pickInput").value && !$("#pickErr").textContent) $("#pickErr").textContent = notice;
+    return;
+  }
+  loadSnap();
+  $("#resume").textContent = `Back to ${isMine() ? "all my libraries" : S.libName || (isGuest() ? "your library" : hostName(S.lib))}`;
 }
 
 function shelfLink(e) {
@@ -1943,6 +1958,7 @@ function shelfLink(e) {
 }
 
 function boot(fromPop) {
+  if (noDiscs(S)) return showHome();
   if (S.lib && !fromPop && history.state?.nl !== "shelf") history.pushState({ nl: "shelf" }, "", shelfLink());
   counts();
   if (!S.lib) { showHome(); $("#libBtn").hidden = true; return; }
@@ -1974,7 +1990,7 @@ function switchLib(e) {
   S.demo = false; S.shelf = "all"; S.sort = isGuest() ? "pop" : ""; clearFilter("all"); S.fmt = "all";
   toastDismissed = "";
   if ($("#account").open) $("#account").close();
-  save(); setTimeout(() => { boot(); history.replaceState({ nl: "shelf" }, "", shelfLink()); }, 60);
+  save(); setTimeout(() => { boot(); if (!$("#shelf").hidden) history.replaceState({ nl: "shelf" }, "", shelfLink()); }, 60);
 }
 function renameLib(i) {
   const lib = S.libs[i];
@@ -2010,10 +2026,15 @@ function renameLib(i) {
 
 function openLibs() {
   const cur = isMine() ? MINE : libKey({ lib: S.lib, name: S.libName, guest: S.guest });
-  const row = (e, i) => `<div class="lib-row"><button class="btn${libKey(e) === cur ? "" : " ghost"}" data-lib-i="${i}"${libKey(e) === cur ? ' aria-current="true"' : ""}>${esc(e.name || (e.lib === GUEST ? "Your library" : e.lib))}</button><button class="rename-lib" data-lib-rename="${i}" aria-label="Rename ${esc(e.name || "this library")}">Rename</button>${S.libs.length > 1 ? `<button class="x-lib" data-lib-x="${i}" aria-label="Remove ${esc(e.name || "this library")}">×</button>` : ""}</div>`;
+  const row = (e, i) => {
+    const name = esc(e.name || (e.lib === GUEST ? "Your library" : e.lib)), current = libKey(e) === cur;
+    const remove = S.libs.length > 1 || noDiscs(e) ? `<button class="x-lib" data-lib-x="${i}" aria-label="Remove ${name}">×</button>` : "";
+    if (noDiscs(e)) return `<div class="lib-row"><button class="btn ghost" data-lib-i="${i}" disabled>${name}<br><small>No DVDs or Blu-rays</small></button>${remove}</div>`;
+    return `<div class="lib-row"><button class="btn${current ? "" : " ghost"}" data-lib-i="${i}"${current ? ' aria-current="true"' : ""}>${name}</button><button class="rename-lib" data-lib-rename="${i}" aria-label="Rename ${name}">Rename</button>${remove}</div>`;
+  };
   const both = readableLibs().length >= 2;
   acctView(`<h2>Your libraries</h2>
-    <p>${S.libs.length > 1 ? "Switch between your library cards, or see them all on one shelf." : "Have more than one library card? Add another and see them all on one shelf."}</p>
+    <p>${S.libs.some(noDiscs) ? "Choose a library, remove a card or add another library." : S.libs.length > 1 ? "Switch between your library cards, or see them all on one shelf." : "Have more than one library card? Add another and see them all on one shelf."}</p>
     <div class="stack">
       ${both ? `<button class="btn${isMine() ? "" : " ghost"}" data-lib-mine${isMine() ? ' aria-current="true"' : ""}>All my libraries together</button>` : ""}
       ${S.libs.map(row).join("")}
@@ -2027,14 +2048,18 @@ function openLibs() {
     if (t.dataset.libI != null) return switchLib(S.libs[+t.dataset.libI]);
     if (t.dataset.libX != null) {
       const gone = S.libs.splice(+t.dataset.libX, 1)[0];
-      if (gone && (libKey(gone) === cur || (isMine() && readableLibs().length < 2))) { save(); return switchLib(S.libs[0]); }
+      if (gone && !S.libs.length) {   // an unavailable card can be removed even when it's the last one
+        S.lib = null; S.libName = ""; delete S.guest;
+        save(); $("#account").close(); return showHome();
+      }
+      if (gone && (libKey(gone) === cur || (isMine() && readableLibs().length < 2))) return switchLib(firstCard());
       save(); return openLibs();
     }
     if (t.id === "addLib") { $("#account").close(); setTimeout(() => { showHome(); $("#pickInput").focus(); }, 120); }
   };
 }
 $("#home").onclick = e => { e.preventDefault(); showHome(); };
-$("#resume").onclick = () => boot();
+$("#resume").onclick = () => noDiscs(S) ? openLibs() : boot();
 $("#acctBtn").onclick = openAccount;
 // ---- feedback (Chris 11.1.26): saved to D1 `feedback`, read with tools/feedback.sh; problems become GitHub issues via tools/feedback_issues.py --------------------------------
 function openFeedback() {
@@ -2152,6 +2177,6 @@ refreshMe().then(() => {
   mergeIn(me.data);
   if (keep?.lib) Object.assign(S, keep);   // a shared link wins for this visit
   store.set(S);
-  if ($("#pick").hidden) counts(); else showHome();
+  if ($("#pick").hidden) counts(); else updateResume();
   syncPicks();
   });

@@ -7,7 +7,6 @@ import { UNDER } from "./under.js";
 const PRISM = "prism.librarymanagementcloud.co.uk";
 const prismNames = new Map([
   ["northtyneside", "North Tyneside Libraries"],
-  ["southtyneside", "South Tyneside Libraries"],
   ["lancashire", "Lancashire Libraries"],
 ]);
 
@@ -17,6 +16,9 @@ function prismCatalog(u) {
   const council = u.pathname.split("/")[1].toLowerCase();
   if (u.username || u.password || u.port || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(council) ||
       /^(items|account|login|logout|join|saml|assets|search|help)$/.test(council)) return null;
+  // Confirmed by the library service on 29 December 2026 (#40). Other councils use the same host.
+  if (council === "southtyneside") return { system: "prism", name: "South Tyneside Libraries",
+    noDiscs: "South Tyneside Libraries no longer stock DVDs or Blu-rays. Try another library." };
   const key = PRISM + "/" + council, root = "https://" + key + "/";
   const name = prismNames.get(council) || council.replace(/-/g, " ").replace(/\b[a-z]/g, c => c.toUpperCase());
   let location = "";
@@ -74,6 +76,7 @@ export function catalogSystem(href) {
 const arenaRoot = path => (path.match(/^((?:\/[\w.-]+)*\/web\/[\w-]+)/i) || ["", "/web/arena"])[1];
 
 // -> { url, host, system, find } where find has {q} where the title goes; null when it is not a web address.
+// A service known to have no discs returns { system, name, noDiscs } with an explanation and no links.
 // knownSystem: the system when the page itself told us (a catalog on the library's own domain).
 export function readCatalogLink(input, knownSystem = "") {
   let s = String(input || "").trim();

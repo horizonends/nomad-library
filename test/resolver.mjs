@@ -92,7 +92,7 @@ const prism = "https://prism.librarymanagementcloud.co.uk/";
 await test("Prism (#40): the council is in the path, and Check at needs no request to Prism", async () => {
   const calls = [];
   globalThis.fetch = async url => { calls.push(String(url)); return new Response("Access denied", { status: 403 }); };
-  for (const [council, name] of [["northtyneside", "North Tyneside Libraries"], ["southtyneside", "South Tyneside Libraries"], ["lancashire", "Lancashire Libraries"]]) {
+  for (const [council, name] of [["northtyneside", "North Tyneside Libraries"], ["lancashire", "Lancashire Libraries"]]) {
     const root = prism + council + "/";
     for (const link of [root, root.slice(8, -1), root + "items/123?query=example.bibliocommons.com&resultsUri=private#old", "http://capitadiscovery.co.uk/" + council + "/login?token=secret"]) {
       const { body } = await ask(link);
@@ -103,6 +103,25 @@ await test("Prism (#40): the council is in the path, and Check at needs no reque
     }
   }
   assert.deepEqual(calls, []);
+});
+await test("Prism (#40): South Tyneside has no discs, including at a branch or via a library website", async () => {
+  const calls = [];
+  globalThis.fetch = async url => { calls.push(String(url)); return new Response("blocked", { status: 403 }); };
+  const root = prism + "southtyneside/";
+  for (const link of [root, root.slice(8, -1), root + "items?facet[0]=displayaslocation%3A%22Central%22",
+    "http://capitadiscovery.co.uk/SouthTyneside/login?token=secret"]) {
+    const cat = readCatalogLink(link);
+    assert.equal(searchLink(cat, "Dune"), "");
+    assert.equal(readerId(cat), "");
+    const { status, body } = await ask(link);
+    assert.equal(status, 404);
+    assert.match(body.error, /South Tyneside.*DVDs or Blu-rays/);
+    assert.ok(!body.catalog && !body.unsupported, "no guest shelf or Check at link");
+  }
+  assert.deepEqual(calls, []);
+  internet({ "https://example.org": { html: '<a href="' + root + '">Catalogue</a>' } }, {});
+  assert.match((await ask("example.org")).body.error, /South Tyneside.*DVDs or Blu-rays/);
+  assert.equal(readCatalogLink(prism + "another-council/").url, prism + "another-council/");
 });
 await test("Prism: find a council link on a library website and keep only a selected location", async () => {
   const root = prism + "northtyneside/";
@@ -267,11 +286,14 @@ await test("counting a request: validated, clipped, one statement", async () => 
   assert.equal((await post({ name: "Denville Free Public Library", city: "Denville", st: "nj", vendor: "Aspen Discovery" })).status, 200);
   assert.match(sql, /ON CONFLICT\(key\) DO UPDATE SET n = n \+ 1/); assert.equal(args[3], "NJ");
   await post({ name: "x".repeat(900) }); assert.ok(args[1].length <= 120);
-  for (const council of ["northtyneside", "southtyneside"]) {
+  for (const council of ["northtyneside", "lancashire"]) {
     const host = new URL(prism).hostname;
     await post({ host, vendor: "prism", url: prism + council + "/items?query=Dune" });
     assert.equal(args[0], host + "/" + council); assert.equal(args[4], host);
   }
+  args = [];
+  assert.equal((await post({ name: "South Tyneside", url: prism + "southtyneside/" })).status, 400);
+  assert.deepEqual(args, [], "no request counted for a library without discs");
 });
 await test("email sign-ups: checked, robots ignored, a duplicate is one row, the library's catalog is kept", async () => {
   const rows = new Map();
@@ -292,9 +314,10 @@ await test("email sign-ups: checked, robots ignored, a duplicate is one row, the
   assert.match(lib[6], /^[A-Za-z0-9_-]{24}$/, "each row has an unsubscribe token");
   const r = await unsubscribe({ request: new Request("https://x/api/unsubscribe?t=" + lib[6]), env: e });
   assert.match(await r.text(), /unsubscribed/); assert.equal(rows.size, 0, "unsubscribe deletes every row for that address");
-  for (const path of ["northtyneside/", "southtyneside/", "northtyneside/login?token=secret"])
+  for (const path of ["northtyneside/", "lancashire/", "northtyneside/login?token=secret"])
     await post({ email: "fan@example.com", kind: "library", lib: { url: prism + path } });
-  assert.deepEqual([...rows.values()].map(r => r[4]), [prism + "northtyneside/", prism + "southtyneside/"], "one sign-up per council");
+  assert.equal((await post({ email: "fan@example.com", kind: "library", lib: { url: prism + "southtyneside/" } })).status, 400);
+  assert.deepEqual([...rows.values()].map(r => r[4]), [prism + "northtyneside/", prism + "lancashire/"], "one sign-up per council with discs");
 });
 globalThis.fetch = original;
 

@@ -14,6 +14,7 @@ export async function onRequestPost({ request, env }) {
   if (!name && !host) return json({ error: "Nothing to count." }, { status: 400 });
   const city = clip(b.city, 60), st = clip(b.st, 3).toUpperCase(), vendor = clip(b.vendor, 40);
   const cat = readCatalogLink(clip(b.url, 400));
+  if (cat?.noDiscs) return json({ error: cat.noDiscs }, { status: 400 });
   const key = (cat?.key || host || `${name}|${st}`).toLowerCase().slice(0, 160);
   const { n } = await env.DB.prepare("SELECT count(*) n FROM requests").first();
   if (n >= MAX_ROWS) return json({ ok: true }, { headers: { "cache-control": "no-store" } });
