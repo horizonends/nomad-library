@@ -145,7 +145,7 @@ async function newPage(browser, W, { ctx, seedState, idbBroken, viewport, askEma
         }
         if (p === "/api/catalogs") return done(200, JSON.stringify(W.learned));
         if (p === "/api/notify") { (W.notifies ||= []).push(JSON.parse(req.postData() || "{}")); return done(200, '{"ok":true}'); }
-        if (p === "/api/auth/code-signup") { W.me = { uid: "new1", data: JSON.parse(req.postData() || "{}").data || {}, passkeys: 0 }; return done(200, JSON.stringify({ ok: true, code: "ABCD-EFGH-JKLM-NPQR" })); }
+        if (p === "/api/auth/code-signup") { W.signup = JSON.parse(req.postData() || "{}"); W.me = { uid: "new1", data: W.signup.data || {}, passkeys: 0 }; return done(200, JSON.stringify({ ok: true, code: "ABCD-EFGH-JKLM-NPQR" })); }
         if (p === "/api/want") { W.wants.push(JSON.parse(req.postData() || "{}").lib); return done(200, '{"ok":true}'); }
         if (p === "/api/visit") { (W.visits ||= []).push(JSON.parse(req.postData() || "{}")); return done(200, '{"ok":true}'); }
         if (p === "/api/snap") { W.oldSnapCalls++; return done(200, '{"ver":0,"building":true}'); }
@@ -246,6 +246,17 @@ scenario("cold first visit, large real catalog: usable shelf time, then search/f
   ok(await page.$eval("#detail", d => d.open), "detail opens");
   ok(W.availReqs.length === 0, "opening a title asks the gateway that refuses us nothing");
   ok(page.errors.length === 0, `no page errors ${page.errors.slice(0, 1)}`);
+});
+
+scenario("a few old titles kept at the end don't make the whole shelf's date old (Las Vegas)", async b => {
+  const full = Date.UTC(2026, 9, 23, 12), read = Date.UTC(2026, 11, 27, 18);
+  const body = zlib.gzipSync(JSON.stringify({ ver: read, finished: read, full, adds: [[read, 390]], total: 400, sc: "", rows: makeRows("bclsnj", 400) }));
+  const { page } = await newPage(b, world({ snap: { bclsnj: { body } }, availDown: true }));
+  await page.goto(`https://${HOST}/`, { waitUntil: "domcontentloaded" });
+  await pickLibrary(page, "bclsnj"); await waitCards(page, 12);
+  await page.waitForFunction(() => /titles/.test(document.querySelector("#status").textContent), { timeout: 20000 });
+  const st = await status(page);
+  ok(/updated Dec 27/.test(st) && !/shelf status as of/.test(st), `most of it was read on Dec 27, so that's the date ("${st.slice(0, 90)}")`);
 });
 
 scenario("shelf status says how old it is when the live check can't answer", async b => {
@@ -805,6 +816,7 @@ scenario("a Vega catalog: not copied yet = popular shelf + one copy request, the
   await p3.click("#grid .card .cover"); await sleep(400);
   const t3 = await p3.$eval("#detailBody", e => e.textContent);
   ok(!/All checked out|Get in line|Place a hold/.test(t3) && /See it at/.test(t3), "movie page: no shelf status, a plain 'See it at' link");
+  ok(await p3.$$eval("#detailBody a", a => a.some(x => /lima\.tlcdelivers\.com\/\?section=resource&resourceid=/.test(x.href))), "a CARL link opens the record on old versions too (?section=)");
   // a BiblioCommons library read through its own catalog, whose copy forgot to say it has no shelf status (#110)
   W.snap.acl = { body: zlib.gzipSync(JSON.stringify({ ver: Date.now(), finished: Date.now(), total: 60, sc: "", src: "sierra", rows: naRows })) };
   W.libs.push(["acl", "Allegheny County Libraries"]);
@@ -814,6 +826,16 @@ scenario("a Vega catalog: not copied yet = popular shelf + one copy request, the
   ok((await p4.$$("#grid .avail")).length === 0, "not one title on the shelf in the whole copy: no 'All out' labels (#110)");
   await p4.click("#grid .card .cover"); await sleep(400);
   ok(!/All checked out|all out/.test(await p4.$eval("#detailBody", e => e.textContent)), "and the movie page doesn't say checked out");
+  // a handful on the shelf out of thousands is no shelf status either (Eastern Shore MD: 4 of 28,050); a real shelf keeps its labels
+  for (const [lib, onShelf, want] of [["few", 2, false], ["some", 30, true]]) {
+    const rows = makeRows(lib, 1500).map((r, i) => { r[6] = i < onShelf ? 1 : 0; return r; });
+    W.snap[lib] = { body: zlib.gzipSync(JSON.stringify({ ver: Date.now(), finished: Date.now(), total: 1500, sc: "", src: "sierra", rows })) };
+    W.libs.push([lib, lib + " Library"]);
+    const { page: p5 } = await newPage(b, W);
+    await p5.goto(`https://${HOST}/?lib=${lib}`, { waitUntil: "domcontentloaded" });
+    await waitCards(p5, 12);
+    ok(((await p5.$$("#grid .avail")).length > 0) === want, `${onShelf} of 1,500 on the shelf: ${want ? "a real shelf status, shown" : "no 'All out' labels"}`);
+  }
 });
 
 scenario("a disc without a picture shows the film's usual disc from the same library's cover service", async b => {
@@ -976,9 +998,12 @@ scenario("sign-up: a new account sets up any library, saves it, and another devi
   await page.click("#acctBtn"); await page.waitForSelector("#account[open]");
   const signup = await page.$("#mkCode");
   ok(!!signup, "the sign-in window offers an account");
+  await page.evaluate(() => document.querySelector("#mkCode").click()); await sleep(200);
+  ok(!W.signup && /email/.test(await page.$eval("#acctErr", e => e.textContent)), "no account without an email, and it says so");
+  await page.type("#acctEmail", "reader@example.com");
   await page.evaluate(() => document.querySelector("#mkCode").click());
   await page.waitForFunction(() => /Save this code/.test(document.querySelector("#acctBody")?.textContent || ""), { timeout: 5000 });
-  ok(true, "account made, backup code shown");
+  ok(W.signup?.email === "reader@example.com" && W.signup.from === "library", "account made with the email, backup code shown");
   await page.evaluate(() => document.querySelector("#savedCode").click()); await sleep(300);
   const step = await page.$eval("#acctBody", e => e.textContent).catch(() => "");
   ok(/set up your library/.test(step) && !!(await page.$("#findLib")), `the library step appears and works: "${step.replace(/\s+/g, " ").slice(0, 60)}"`);
