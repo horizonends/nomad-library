@@ -7,6 +7,8 @@ Your public library's DVDs, Blu-rays and games on one shelf you can actually bro
 **Live:** https://library.nomadovernormal.com
 **Made by** [Nomad Over Normal](https://www.youtube.com/@NomadOverNormal)
 
+> **[UK Prism work for issue #40](docs/prism-uk.md) is on hold.** Please do not merge this branch until we have permission to access and reuse catalogue data for North Tyneside and Lancashire.
+
 ## Help make it better
 
 - **Something broken, or your library doesn't work?** [Open an issue](https://github.com/Chrisgpresents/nomad-library/issues/new/choose), or use the Feedback button on the site. Problems sent through the site get posted here (without names or emails), so this is one list.
